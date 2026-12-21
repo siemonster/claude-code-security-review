@@ -21,7 +21,9 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 RETAINED = "test-claudecode.yml"
 CHECKOUT_PIN = "34e114876b0b11c390a56381ad16ebd13914f8d5"
 CHECKOUT_USES = "actions/checkout@" + CHECKOUT_PIN
-ACTION_SHA256 = "25790befaff78640c13e46724eedb0e54e878c119340d9a46f0fc726ecca37a8"
+CLI_PACKAGE = "@anthropic-ai/claude-code"
+CLI_VERSION = "2.1.353"
+ACTION_SHA256 = "7e7b3e46fa3445b6a5137dd1cdf08a2f4575bd07d275033876df0ca941799526"
 BASE = "060c75a700cb23da3ce30ce6154f899dea7d0212"
 ROUND1 = "9462229fbf760f6beaf247cf432f622bff54fc9a"
 SAST_PATH = ".github/workflows/sast.yml"
@@ -367,15 +369,68 @@ def test_live_tree_passes():
     assert live_problems() == []
 
 
-def test_action_yml_matches_base_digest():
+def test_action_yml_digest_and_scan_guard():
     path = ROOT / "action.yml"
     assert path.is_file()
     data = path.read_bytes()
     assert hashlib.sha256(data).hexdigest() == ACTION_SHA256
     assert SCAN_GUARD.encode() in data
-    shown = git_show(BASE, "action.yml")
-    if shown is not None:
-        assert shown == data
+
+
+def _cli_pin(text, steps, name):
+    assert text.count(CLI_PACKAGE) == 1, "expected one Claude CLI reference"
+    commands = [
+        line.strip()
+        for step in steps
+        if step.get("name") == name
+        for line in step.get("run", "").splitlines()
+        if CLI_PACKAGE in line
+    ]
+    assert len(commands) == 1, f"missing Claude CLI install in {name}"
+    match = re.fullmatch(
+        rf"npm install -g {re.escape(CLI_PACKAGE)}@([0-9]+\.[0-9]+\.[0-9]+)", commands[0]
+    )
+    assert match, f"expected exact numeric Claude CLI pin in {name}"
+    version = match.group(1)
+    assert tuple(map(int, version.split("."))) >= (2, 1, 251), f"below Claude CLI floor in {name}"
+    return version
+
+
+def _assert_cli_pins(action, workflow):
+    action_steps = yaml.load(action, Loader=WorkflowLoader)["runs"]["steps"]
+    test_steps = yaml.load(workflow, Loader=WorkflowLoader)["jobs"]["test-claudecode"]["steps"]
+    action_pin = _cli_pin(action, action_steps, "Install dependencies")
+    test_pin = _cli_pin(workflow, test_steps, "Install Claude CLI")
+    assert action_pin == test_pin, "Claude CLI pins differ"
+    assert action_pin == CLI_VERSION, "unexpected Claude CLI version"
+
+
+def test_claude_cli_pins():
+    _assert_cli_pins((ROOT / "action.yml").read_text(), (WORKFLOWS / RETAINED).read_text())
+
+
+@pytest.mark.parametrize(
+    "action_version, test_version, reason",
+    [
+        ("", CLI_VERSION, "exact numeric"),
+        (CLI_VERSION, "", "exact numeric"),
+        (CLI_VERSION, "^" + CLI_VERSION, "exact numeric"),
+        (CLI_VERSION, CLI_VERSION + " " + CLI_PACKAGE, "expected one Claude CLI reference"),
+        ("2.1.250", "2.1.250", "below Claude CLI floor"),
+        (CLI_VERSION, "2.1.99", "below Claude CLI floor"),
+        (CLI_VERSION, "2.1.352", "pins differ"),
+        ("2.1.251", "2.1.251", "unexpected Claude CLI version"),
+    ],
+)
+def test_rejects_invalid_cli_pins(action_version, test_version, reason):
+    def mutate(path, version):
+        suffix = "@" + version if version else ""
+        return _once(path.read_text(), CLI_PACKAGE + "@" + CLI_VERSION, CLI_PACKAGE + suffix)
+
+    action = mutate(ROOT / "action.yml", action_version)
+    workflow = mutate(WORKFLOWS / RETAINED, test_version)
+    with pytest.raises(AssertionError, match=reason):
+        _assert_cli_pins(action, workflow)
 
 
 def test_pinned_self_scan_is_used_when_git_show_is_absent(monkeypatch):

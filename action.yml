@@ -158,11 +158,11 @@ runs:
         echo "::group::Install Deps"
         if [ "${{ steps.claudecode-check.outputs.enable_claudecode }}" == "true" ]; then
           pip install -r "$ACTION_PATH/claudecode/requirements.txt"
-          # Pinned for reproducibility + supply-chain safety (matches this action's SHA-pin
-          # discipline for every actions/* step). Floor is 2.1.163 - the CVE-2026-54316 fix
-          # (HF-download-counter API-key exfil), relevant because this step runs claude over an
-          # attacker-authored PR diff with ANTHROPIC_API_KEY in env. Bump deliberately.
-          npm install -g @anthropic-ai/claude-code@2.1.226
+          # Keep the CLI pinned in sync with test-claudecode.yml. The 2.1.251 floor
+          # addresses the Edit tool TOCTOU workspace escape (CVE-2026-88968,
+          # GHSA-5xjx-9qx6-jcrv) and supersedes the earlier floors of 2.1.179
+          # (CVE-2026-86063) and 2.1.163 (CVE-2026-54316).
+          npm install -g @anthropic-ai/claude-code@2.1.353
         fi
         echo "::endgroup::"
     
